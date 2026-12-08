@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Datasets (MNIST is downloaded automatically)
+cnn-trainer/data/
+cnn-trainer/train_data/
+
+# Generated outputs
+training_loss_curve.png
+*_prediction.png
+
+# Model weights: uncomment to stop tracking checkpoints
+# *.pt
+# *.pth
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

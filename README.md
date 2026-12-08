@@ -1,43 +1,50 @@
 # CNN Accelerator FPGA
 
-A convolutional neural network (CNN) implementation with FPGA acceleration capabilities for computer architecture coursework.
+A convolutional neural network (CNN) implementation with FPGA acceleration capabilities.
 
 ## Project Structure
 
 ```
 .
-├── train_data/           # MNIST dataset (downloaded automatically)
-├── test_data/            # Directory to store test images
-├── src/
-│   ├── model.py          # CNN model definition
-│   ├── data_loader.py    # Data loading logic
-│   ├── train.py          # Model training script
-│   ├── evaluate.py       # Model evaluation and inference
-│   └── utils.py          # Helper functions
-├── model_state.pt        # Saved model weights
-├── requirements.txt      # Project dependencies
-└── README.md             # Project documentation
+├── cnn-trainer/
+│   ├── data/                 # MNIST dataset (downloaded automatically)
+│   ├── src/
+│   │   ├── model.py          # CNN model definition
+│   │   ├── data_loader.py    # MNIST data loading
+│   │   ├── train.py          # Training script
+│   │   ├── evaluate.py       # Single-image inference
+│   │   └── utils.py          # Helper functions
+│   └── model_state.pt        # Saved model weights
+├── requirements.txt          # Project dependencies
+└── README.md
 ```
 
 ## Installation
 
-1. Clone the repository
-2. Install dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
+```bash
+pip install -r requirements.txt
+```
 
 ## Usage
 
-### Training the Model
+Run from the `cnn-trainer/` directory.
+
+### Train
+
 ```bash
-python src/train.py
+python src/train.py [epochs]   # default: 10 epochs
 ```
 
-### Evaluating the Model
+Saves weights to `model_state.pt` and the loss curve to `training_loss_curve.png`.
+
+### Predict
+
 ```bash
-python src/evaluate.py
+python src/evaluate.py <image_path>
 ```
+
+Prints the predicted digit and saves `<image>_prediction.png` next to the input.
+Images should be dark digits on a light background; they are inverted to match MNIST.
 
 ## Features
 
