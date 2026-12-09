@@ -10,14 +10,15 @@ from torch.nn import CrossEntropyLoss
 from torch.optim import Adam
 
 from data_loader import get_data_loader
-from model import ImageClassifier
+from model import QuantMNIST
 from utils import get_device, save_model
 
 
 def train_model(epochs=10, lr=1e-3, device=None, model_path="model_state.pt"):
-    """Train an ImageClassifier, save it to model_path and return per-epoch losses."""
+    """Train a QuantMNIST model, save it to model_path and return per-epoch losses."""
     device = device or get_device()
-    model = ImageClassifier().to(device)
+    model = QuantMNIST().to(device)
+    model.train()
     optimizer = Adam(model.parameters(), lr=lr)
     loss_fn = CrossEntropyLoss()
     data_loader = get_data_loader()

@@ -9,14 +9,14 @@ import sys
 import matplotlib.pyplot as plt
 import torch
 
-from model import ImageClassifier
+from model import QuantMNIST
 from utils import get_device, load_model, preprocess_image
 
 
 def predict_image(image_path, model_path="model_state.pt", device=None):
     """Predict the digit in image_path, save and show the image with its label, and return the label."""
     device = device or get_device()
-    model = load_model(ImageClassifier(), model_path, device)
+    model = load_model(QuantMNIST(), model_path, device)
     model.eval()
 
     img_tensor = preprocess_image(image_path, device)

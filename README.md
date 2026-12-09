@@ -9,7 +9,7 @@ A convolutional neural network (CNN) implementation with FPGA acceleration capab
 ├── cnn-trainer/
 │   ├── data/                 # MNIST dataset (downloaded automatically)
 │   ├── src/
-│   │   ├── model.py          # CNN model definition
+│   │   ├── model.py          # Quantized CNN (Brevitas, 4-bit) for FINN
 │   │   ├── data_loader.py    # MNIST data loading
 │   │   ├── train.py          # Training script
 │   │   ├── evaluate.py       # Single-image inference
@@ -48,7 +48,8 @@ Images should be dark digits on a light background; they are inverted to match M
 
 ## Features
 
-- CNN-based image classification
+- Quantized CNN (4-bit weights and activations) trained with Brevitas
+  quantization-aware training, laid out for FINN compilation to FPGA
 - MNIST dataset support
 - Model checkpointing and evaluation
 - FPGA acceleration ready

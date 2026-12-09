@@ -1,24 +1,39 @@
-"""CNN model definition."""
+"""Quantized CNN model definition (Brevitas), laid out for FINN deployment."""
 
+import brevitas.nn as qnn
 from torch import nn
 
 
-class ImageClassifier(nn.Module):
-    """Three-layer CNN for 28x28 grayscale MNIST digits (10 classes)."""
+class QuantMNIST(nn.Module):
+    """Quantized four-conv CNN for 28x28 grayscale MNIST digits (10 classes).
 
-    def __init__(self):
+    Follows FINN's CNV pattern: bias-free quantized convs with BatchNorm and
+    quantized ReLU, which FINN folds into integer thresholds. Weights and
+    activations use w_bits / a_bits; the input is quantized to 8 bits.
+    """
+
+    def __init__(self, w_bits=4, a_bits=4):
         super().__init__()
-        self.model = nn.Sequential(
-            nn.Conv2d(1, 32, kernel_size=3),   # -> 32x26x26
-            nn.ReLU(),
-            nn.Conv2d(32, 64, kernel_size=3),  # -> 64x24x24
-            nn.ReLU(),
-            nn.Conv2d(64, 64, kernel_size=3),  # -> 64x22x22
-            nn.ReLU(),
+        self.net = nn.Sequential(
+            qnn.QuantIdentity(bit_width=8),                                   # quantize input
+            qnn.QuantConv2d(1, 16, 3, bias=False, weight_bit_width=w_bits),   # -> 16x26x26
+            nn.BatchNorm2d(16),
+            qnn.QuantReLU(bit_width=a_bits),
+            qnn.QuantConv2d(16, 16, 3, bias=False, weight_bit_width=w_bits),  # -> 16x24x24
+            nn.BatchNorm2d(16),
+            qnn.QuantReLU(bit_width=a_bits),
+            nn.MaxPool2d(2),                                                  # -> 16x12x12
+            qnn.QuantConv2d(16, 32, 3, bias=False, weight_bit_width=w_bits),  # -> 32x10x10
+            nn.BatchNorm2d(32),
+            qnn.QuantReLU(bit_width=a_bits),
+            qnn.QuantConv2d(32, 32, 3, bias=False, weight_bit_width=w_bits),  # -> 32x8x8
+            nn.BatchNorm2d(32),
+            qnn.QuantReLU(bit_width=a_bits),
+            nn.MaxPool2d(2),                                                  # -> 32x4x4
             nn.Flatten(),
-            nn.Linear(64 * 22 * 22, 10),
+            qnn.QuantLinear(32 * 4 * 4, 10, bias=False, weight_bit_width=w_bits),
         )
 
     def forward(self, x):
         """Return class logits for a batch of images of shape (N, 1, 28, 28)."""
-        return self.model(x)
+        return self.net(x)

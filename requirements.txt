@@ -1,4 +1,5 @@
 torch
+brevitas
 torchvision
 Pillow
 matplotlib
