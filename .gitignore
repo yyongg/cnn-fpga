@@ -22,6 +22,17 @@ training_loss_curve.png
 # *.pt
 # *.pth
 
+# Vivado / xsim outputs
+hw/sim/xsim.dir/
+hw/sim/*.log
+hw/sim/*.jou
+hw/sim/*.pb
+hw/sim/*.wdb
+hw/vivado/build/
+.Xil/
+vivado*.jou
+vivado*.log
+
 # Editors and OS
 .vscode/
 .idea/
