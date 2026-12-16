@@ -39,3 +39,6 @@ vivado*.log
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# videos
+tutorial_videos/
