@@ -1,6 +1,6 @@
-// End-to-end test of the AXI-Stream top: streams each test image in with
-// random gaps on TVALID, reads the 11 result words with random TREADY
-// back-pressure, and checks them (and TLAST) against the integer model.
+// end to end test of cnn_axis_top: streams each image in with random tvalid gaps,
+// reads the 13 result words with random tready backpressure, and checks scores,
+// digit and tlast against the integer model and the cycle counts against its own
 `timescale 1ns / 1ps
 
 module tb_cnn_axis_top;
@@ -24,8 +24,17 @@ module tb_cnn_axis_top;
   );
 
   logic [7:0]  img     [784];
-  logic [31:0] exp_out [11];
+  logic [31:0] exp_out [13];
   int errors = 0;
+
+  // reference cycle counts: first byte accepted, core start and core done
+  int cyc = 0, t_first, t_start, t_done;
+  always @(posedge aclk) begin
+    cyc++;
+    if (s_tvalid && s_tready && dut.pix_cnt == 0 && dut.state == dut.LOAD) t_first = cyc;
+    if (dut.core_start) t_start = cyc;
+    if (dut.core_done)  t_done  = cyc;
+  end
 
   task automatic send_image();
     for (int a = 0; a < 784; a++) begin
@@ -44,15 +53,17 @@ module tb_cnn_axis_top;
 
   task automatic receive_and_check(int n);
     int k = 0;
-    while (k < 11) begin
+    while (k < 13) begin
       m_tready <= ($urandom_range(2) != 0);
       @(posedge aclk);
       if (m_tvalid && m_tready) begin
+        exp_out[11] = t_done - t_start;   // the network is done once results flow
+        exp_out[12] = t_done - t_first;
         if (m_tdata !== exp_out[k]) begin
           $display("  image %0d word %0d: got %h expected %h", n, k, m_tdata, exp_out[k]);
           errors++;
         end
-        if (m_tlast !== (k == 10)) begin
+        if (m_tlast !== (k == 12)) begin
           $display("  image %0d word %0d: bad TLAST", n, k);
           errors++;
         end
@@ -73,7 +84,8 @@ module tb_cnn_axis_top;
       $readmemh({base, "out.mem"}, exp_out);
       send_image();
       receive_and_check(n);
-      $display("image %0d: %s", n, (errors == err0) ? "OK" : "MISMATCH");
+      $display("image %0d: %s  run %0d cycles, stream %0d cycles", n,
+               (errors == err0) ? "OK" : "MISMATCH", exp_out[11], exp_out[12]);
     end
 
     if (errors == 0) $display("PASS: AXI-Stream results match for all %0d images", NUM_TV);

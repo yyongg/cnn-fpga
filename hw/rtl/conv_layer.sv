@@ -1,27 +1,21 @@
-// 3x3 valid convolution + folded BatchNorm/quantized ReLU (thresholds).
+// 3x3 valid convolution plus threshold activation (folded batchnorm + relu)
 //
-// Reads its input feature map from a RAM (one word per pixel, all IC channels
-// packed) and emits one packed output pixel (all OC channels) at a time in
-// raster order on the out_* port.
+// input: one ram word per pixel, all ic channels packed
+// output: one pixel at a time in raster order, all oc channels packed
 //
-// Loop order: for oy, for ox, for fold in 0..OC/PE-1, for ky, for kx.
-// Each cycle reads one input pixel (all IC channels at once = SIMD) and
-// multiplies it with the weights of PE output channels in parallel.
-// Cycles per image: OUT_H * OUT_W * (OC/PE) * 9.
+// loop order: oy, ox, fold, ky, kx. each cycle reads one input pixel and computes
+// pe output channels, so a layer takes out_h * out_w * (oc/pe) * 9 cycles
 //
-// Pipeline:
-//   stage 0: counters -> RAM address, weight-ROM address
-//   stage 1: RAM data + weights valid -> dot products (DOT_LAT cycles) -> accumulate
-//   stage 2: register the finished sums of a fold
-//   stage 3: compare with the thresholds (registered), popcount -> 4-bit outputs
-//   stage 4: merge into out_buf; out_valid with the complete pixel
+// pipeline:
+//   stage 0: counters drive the ram and weight rom addresses
+//   stage 1: dot products, summed over the 9 taps
+//   stage 2: threshold compare
+//   stage 3: collect each fold's channels in out_data
 //
-// Memory files (written by cnn-trainer/src/export_hw.py):
-//   W_FILE: OC/PE*9 words of PE*IC*4 bits; word fold*9 + ky*3 + kx holds the
-//           weight of output channel fold*PE+p, input channel i at bits
-//           [(p*IC + i)*4 +: 4].
-//   T_FILE: OC*15 signed ACC_W-bit values; entry oc*15 + k is threshold k of
-//           output channel oc (ascending in k).
+// memory files (from export_hw.py):
+//   w_file: oc/pe*9 words of pe*ic*4 bits. word fold*9 + ky*3 + kx holds output
+//           channel fold*pe + p, input channel i at bits [(p*ic + i)*4 +: 4]
+//   t_file: oc*15 thresholds. entry oc*15 + k is threshold k of channel oc (ascending)
 module conv_layer
   import cnn_pkg::*;
 #(
@@ -29,7 +23,7 @@ module conv_layer
   parameter int    IN_H      = 28,
   parameter int    IC        = 1,
   parameter int    OC        = 16,
-  parameter int    PE        = 16,   // output channels computed in parallel; must divide OC
+  parameter int    PE        = 16,   // output channels computed in parallel, must divide oc
   parameter int    IN_BITS   = 4,
   parameter bit    IN_SIGNED = 0,
   parameter string W_FILE    = "",
@@ -37,13 +31,13 @@ module conv_layer
 ) (
   input  logic                         clk,
   input  logic                         rst_n,
-  input  logic                         start,     // pulse; ignored while busy
+  input  logic                         start,     // pulse, ignored while busy
   output logic                         busy,
   output logic                         done,      // pulse after the last pixel
-  // read port of the input feature-map RAM (1-cycle read latency)
+  // input feature map ram read port (1 cycle latency)
   output logic [$clog2(IN_W*IN_H)-1:0] rd_addr,
   input  logic [IC*IN_BITS-1:0]        rd_data,
-  // output pixels, raster order
+  // output pixels in raster order
   output logic                         out_valid,
   output logic [$clog2(IN_W-2)-1:0]    out_x,
   output logic [$clog2(IN_H-2)-1:0]    out_y,
@@ -60,13 +54,12 @@ module conv_layer
   localparam int W_WIDTH = PE*IC*WGT_W;
   localparam int W_DEPTH = FOLDS*9;
   localparam int WAW     = (W_DEPTH > 1) ? $clog2(W_DEPTH) : 1;
-  localparam int T_WIDTH = PE*N_THR*ACC_W;
 
   initial begin
     if (OC % PE != 0) $fatal(1, "conv_layer: PE (%0d) must divide OC (%0d)", PE, OC);
   end
 
-  // ---------------------------------------------------------------- ROMs
+  // roms
   logic [W_WIDTH-1:0] w_rom [W_DEPTH];
   acc_t               t_rom [OC*N_THR];
 
@@ -75,17 +68,17 @@ module conv_layer
     $readmemh(T_FILE, t_rom);
   end
 
-  // ---------------------------------------------------------- stage 0
+  // stage 0: loop counters, each wraps when it and all inner ones are at their max
   logic [YW-1:0] oy;
   logic [XW-1:0] ox;
   logic [FW-1:0] fold;
   logic [1:0]    ky, kx;
 
-  wire last_kx   = (kx == 2'd2);
-  wire last_tap  = last_kx && (ky == 2'd2);
-  wire last_fold = (fold == FW'(FOLDS-1));
-  wire last_x    = (ox == XW'(OUT_W-1));
-  wire last_y    = (oy == YW'(OUT_H-1));
+  wire wrap_kx   = (kx == 2'd2);
+  wire wrap_ky   = wrap_kx && (ky == 2'd2);   // last tap of the 3x3 window
+  wire wrap_fold = wrap_ky && (fold == FW'(FOLDS-1));
+  wire wrap_x    = wrap_fold && (ox == XW'(OUT_W-1));
+  wire wrap_y    = wrap_x && (oy == YW'(OUT_H-1));
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
@@ -93,58 +86,42 @@ module conv_layer
     end else if (!busy) begin
       if (start) begin
         busy <= 1'b1;
-        oy <= '0; ox <= '0; fold <= '0; ky <= '0; kx <= '0;
+        {oy, ox, fold, ky, kx} <= '0;
       end
     end else begin
-      if (!last_kx) begin
-        kx <= kx + 1'b1;
-      end else begin
-        kx <= '0;
-        if (!last_tap) begin
-          ky <= ky + 1'b1;
-        end else begin
-          ky <= '0;
-          if (!last_fold) begin
-            fold <= fold + 1'b1;
-          end else begin
-            fold <= '0;
-            if (!last_x) begin
-              ox <= ox + 1'b1;
-            end else begin
-              ox <= '0;
-              if (!last_y) oy <= oy + 1'b1;
-              else         busy <= 1'b0;
-            end
-          end
-        end
-      end
+      kx <= wrap_kx ? '0 : kx + 1'b1;
+      if (wrap_kx)   ky   <= wrap_ky   ? '0 : ky + 1'b1;
+      if (wrap_ky)   fold <= wrap_fold ? '0 : fold + 1'b1;
+      if (wrap_fold) ox   <= wrap_x    ? '0 : ox + 1'b1;
+      if (wrap_x)    oy   <= wrap_y    ? '0 : oy + 1'b1;
+      if (wrap_y)    busy <= 1'b0;
     end
   end
 
   assign rd_addr = AW'((oy + ky) * IN_W + (ox + kx));
 
-  wire [WAW-1:0] w_addr = WAW'(fold * 9 + ky * 3 + kx);
   logic [W_WIDTH-1:0] w_q;
-  always_ff @(posedge clk) w_q <= w_rom[w_addr];
+  always_ff @(posedge clk) w_q <= w_rom[WAW'(fold * 9 + ky * 3 + kx)];
 
-  // ---------------------------------------------------------- stage 1
-  // Control travels down a delay line so that it lines up with the dot
-  // products, which arrive DOT_LAT cycles after rd_data / w_q.
+  // control delay line next to the data. ctl[0] lines up with rd_data and w_q,
+  // ctl[DOT_LAT] with the dot products. c2 and c3 carry it through stages 2 and 3,
+  // valid only on a fold's last tap
   typedef struct packed {
     logic          v;
-    logic          first;   // first tap of a fold: restart the accumulator
-    logic          last;    // last tap of a fold: sum is complete
+    logic          first;   // first tap of a fold, restart the sum
+    logic          last;    // last tap of a fold, the sum is done
     logic [FW-1:0] fold;
     logic [XW-1:0] x;
     logic [YW-1:0] y;
   } ctl_t;
 
-  ctl_t ctl [DOT_LAT+1];    // ctl[0] aligned with rd_data, ctl[DOT_LAT] with dot
+  ctl_t ctl [DOT_LAT+1];
+  ctl_t ca, c2, c3;
 
   always_ff @(posedge clk) begin
     ctl[0].v     <= rst_n && busy;
     ctl[0].first <= (ky == 2'd0) && (kx == 2'd0);
-    ctl[0].last  <= last_tap;
+    ctl[0].last  <= wrap_ky;
     ctl[0].fold  <= fold;
     ctl[0].x     <= ox;
     ctl[0].y     <= oy;
@@ -152,104 +129,51 @@ module conv_layer
       ctl[i]   <= ctl[i-1];
       ctl[i].v <= rst_n && ctl[i-1].v;
     end
+    c2   <= ca;
+    c2.v <= rst_n && ca.v && ca.last;
+    c3   <= c2;
+    c3.v <= rst_n && c2.v;
   end
 
-  ctl_t ca;
   assign ca = ctl[DOT_LAT];
 
-  acc_t dot   [PE];
-  acc_t acc   [PE];
-  acc_t total [PE];
+  // one lane per output channel of the current fold
+  logic [PE*ACT_W-1:0] q3;   // activations of the fold in c3
 
   for (genvar p = 0; p < PE; p++) begin : g_pe
+    acc_t                   dot, acc;
+    logic [N_THR*ACC_W-1:0] thr;
+
     dot_product #(
       .SIMD(IC), .IN_BITS(IN_BITS), .IN_SIGNED(IN_SIGNED)
     ) u_dot (
       .clk,
       .act(rd_data),
       .wgt(w_q[p*IC*WGT_W +: IC*WGT_W]),
-      .sum(dot[p])
+      .sum(dot)
     );
 
-    assign total[p] = (ca.first ? acc_t'(0) : acc[p]) + dot[p];
-
+    // stage 1: sum the 9 taps
     always_ff @(posedge clk)
-      if (ca.v) acc[p] <= total[p];
-  end
+      if (ca.v) acc <= (ca.first ? acc_t'(0) : acc) + dot;
 
-  // ---------------------------------------------------------- stage 2
-  // Register the finished sums of this fold.
-  logic          v2;
-  logic [FW-1:0] fold2;
-  logic [XW-1:0] x2;
-  logic [YW-1:0] y2;
-  acc_t          sum2 [PE];
-
-  always_ff @(posedge clk) begin
-    v2 <= rst_n && ca.v && ca.last;
-    if (ca.v && ca.last) begin
-      fold2 <= ca.fold;
-      x2    <= ca.x;
-      y2    <= ca.y;
-      for (int p = 0; p < PE; p++) sum2[p] <= total[p];
-    end
-  end
-
-  // ---------------------------------------------------------- stage 3
-  // Thresholds of the PE channels in this fold. The table is small (OC*15
-  // entries) and read as LUT logic indexed by fold2; a wide per-fold ROM word
-  // (PE*15*20 bits) is not something Vivado can infer as a ROM.
-  logic [T_WIDTH-1:0]  t_q;
-  logic [PE*ACT_W-1:0] q3;     // valid with v3 (threshold_unit registers its compares)
-  logic                v3;
-  logic [FW-1:0]       fold3;
-  logic [XW-1:0]       x3;
-  logic [YW-1:0]       y3;
-
-  always_comb
-    for (int p = 0; p < PE; p++)
+    // stage 2: acc holds the finished sum while c2 is valid. thresholds are lut
+    // logic indexed by fold (a pe*15*20 bit rom word won't infer)
+    always_comb
       for (int k = 0; k < N_THR; k++)
-        t_q[(p*N_THR + k)*ACC_W +: ACC_W] = t_rom[(fold2*PE + p)*N_THR + k];
+        thr[k*ACC_W +: ACC_W] = t_rom[(c2.fold*PE + p)*N_THR + k];
 
-  for (genvar p = 0; p < PE; p++) begin : g_thr
-    threshold_unit u_thr (
-      .clk,
-      .acc(sum2[p]),
-      .thr(t_q[p*N_THR*ACC_W +: N_THR*ACC_W]),
-      .q  (q3[p*ACT_W +: ACT_W])
-    );
+    threshold_unit u_thr (.clk, .acc, .thr, .q(q3[p*ACT_W +: ACT_W]));
   end
 
+  // stage 3: collect each fold's channels, the pixel is ready after the last fold
   always_ff @(posedge clk) begin
-    v3    <= rst_n && v2;
-    fold3 <= fold2;
-    x3    <= x2;
-    y3    <= y2;
-  end
-
-  // ---------------------------------------------------------- stage 4
-  // Collect PE channels per fold until the pixel is complete.
-  logic [OC*ACT_W-1:0] out_buf, next_buf;
-
-  always_comb begin
-    next_buf = out_buf;
-    next_buf[fold3*PE*ACT_W +: PE*ACT_W] = q3;
-  end
-
-  always_ff @(posedge clk) begin
-    out_valid <= 1'b0;
-    done      <= 1'b0;
-    if (rst_n) begin
-      if (v3) begin
-        out_buf <= next_buf;
-        if (fold3 == FW'(FOLDS-1)) begin
-          out_valid <= 1'b1;
-          out_data  <= next_buf;
-          out_x     <= x3;
-          out_y     <= y3;
-        end
-      end
-      done <= out_valid && (out_x == XW'(OUT_W-1)) && (out_y == YW'(OUT_H-1));
+    out_valid <= rst_n && c3.v && (c3.fold == FW'(FOLDS-1));
+    done      <= rst_n && out_valid && (out_x == XW'(OUT_W-1)) && (out_y == YW'(OUT_H-1));
+    if (c3.v) begin
+      out_data[c3.fold*PE*ACT_W +: PE*ACT_W] <= q3;
+      out_x <= c3.x;
+      out_y <= c3.y;
     end
   end
 

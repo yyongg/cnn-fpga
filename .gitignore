@@ -14,6 +14,9 @@ env/
 cnn-trainer/data/
 cnn-trainer/train_data/
 
+# Personal Documentation
+docs/
+
 # Generated outputs
 training_loss_curve.png
 *_prediction.png
@@ -32,6 +35,13 @@ hw/vivado/build/
 .Xil/
 vivado*.jou
 vivado*.log
+vivado*.str
+vivado_featurestore.json
+hs_err_pid*.log
+usage_statistics_webtalk.*
+webtalk*.jou
+webtalk*.log
+NA/
 
 # Editors and OS
 .vscode/

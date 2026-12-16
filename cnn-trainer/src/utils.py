@@ -4,7 +4,7 @@ import os
 import time
 
 import torch
-from PIL import Image, ImageOps
+from PIL import Image
 from torchvision.transforms import ToTensor
 
 
@@ -31,12 +31,9 @@ def load_model(model, file_path, device):
 
 
 def preprocess_image(image_path, device):
-    """Load an image as an inverted grayscale tensor of shape (1, 1, H, W).
-
-    Inverting turns dark-on-light drawings into MNIST's light-on-dark style.
-    """
+    """Load a 28x28 MNIST picture (light digit on dark) as a tensor of shape (1, 1, 28, 28)."""
     with Image.open(image_path) as img:
-        img = ImageOps.invert(img.convert("L"))
+        img = img.convert("L")
     return ToTensor()(img).unsqueeze(0).to(device)
 
 

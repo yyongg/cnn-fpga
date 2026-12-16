@@ -61,7 +61,7 @@ doesn't have to push every byte itself.
  │   ▼                      │            │                             ▼        │
  │  784 int8 values ───────────────────────────────────────►  the CNN          │
  │                          │            │                             │        │
- │  scores[10] + digit ◄────────────────────────── 11 words ◄──────────┘        │
+ │  scores, digit, cycles ◄────────────────────── 13 words ◄──────────┘        │
  │                          │            │  AXI DMA ◄──(m_axis, 32-bit)         │
  └──────────────────────────┘            └──────────────────────────────────────┘
 ```
@@ -574,16 +574,18 @@ precomputes a 256-entry **look-up table** (`input_lut` in `model_params.json`):
 entry `v` is the int8 value for pixel value `v`. White (255) maps to 127; black
 (0) maps to 0.
 
+The simplest way to run the DMA is PYNQ's driver (`predict_pynq()` in the file):
+
 ```python
-def predict(self, image_u8):
-    self.in_buf[:] = self.lut[np.asarray(image_u8, dtype=np.uint8).reshape(784)]
-    self.in_buf.flush()
-    self.dma.recvchannel.transfer(self.out_buf)
-    self.dma.sendchannel.transfer(self.in_buf)
+def predict_pynq(self, image_u8):
+    in_buf[:] = self.lut[np.asarray(image_u8, dtype=np.uint8).reshape(784)]
+    in_buf.flush()
+    self.dma.recvchannel.transfer(out_buf)
+    self.dma.sendchannel.transfer(in_buf)
     self.dma.sendchannel.wait()
     self.dma.recvchannel.wait()
-    self.out_buf.invalidate()
-    return int(self.out_buf[10]), np.array(self.out_buf[:10])
+    out_buf.invalidate()
+    return int(out_buf[10]), out_buf[:10].tolist()
 ```
 
 - `in_buf` and `out_buf` are buffers in DDR that the DMA can reach, created with
@@ -592,6 +594,39 @@ def predict(self, image_u8):
   `invalidate()` does the opposite for the results.
 - The receive transfer is started **first**, so the DMA is already listening when
   the accelerator starts answering.
+
+On the board's 650 MHz ARM this takes about 1,600 µs per image, against about
+180 µs for the hardware itself: PYNQ's `transfer` and `wait` calls take 870 µs,
+`flush` and `invalidate` 145 µs each, and the numpy look-up and copy 230 µs.
+`predict()` does the same work in about 220 µs by doing it more directly:
+
+```python
+def predict(self, image_u8):
+    self._in[:] = np.asarray(image_u8, dtype=np.uint8).tobytes().translate(self.table)
+    regs = self._regs
+    regs[S2MM_DA] = self._out_addr
+    regs[S2MM_LENGTH] = NOUT * 4      # receive first, so no result word is missed
+    regs[MM2S_SA] = self._in_addr
+    regs[MM2S_LENGTH] = NPIX          # this starts the transfer
+    for _ in range(POLL_LIMIT):
+        status = regs[S2MM_DMASR]
+        if status & (DMASR_IDLE | DMASR_ERRORS):
+            break
+    ...
+    out = self._out.tolist()
+    self.run_cycles, self.stream_cycles = out[11], out[12]
+    return out[10], out[:10]
+```
+
+- The buffers are allocated with `cacheable=False`. The CPU then reads and writes
+  DDR directly, so there is nothing to flush or invalidate.
+- The look-up table is applied with `bytes.translate`, which maps every byte
+  through a 256-byte table in C.
+- `self._regs` is a `memoryview` of the DMA's registers. Writing an address and
+  then a length to a channel starts it (the DMA's "simple mode"). The loop waits
+  for the receive channel's idle bit, which comes up after the `TLAST` word.
+- `memoryview` element access costs about a microsecond on the ARM, several times
+  less than indexing a numpy array.
 
 The DMA now streams the 784 bytes, in raster order (row 0 left to right, then
 row 1, ...), into the accelerator.
@@ -1699,7 +1734,14 @@ state machine from `RUN` to `SEND`:
 ...
 assign m_axis_tvalid = (state == SEND);
 assign m_axis_tlast  = (state == SEND) && (out_idx == 4'(NOUT-1));
-assign m_axis_tdata  = (out_idx < 4'd10) ? 32'(signed'(scores[out_idx])) : {28'd0, pred};
+always_comb begin
+  case (out_idx)
+    4'd10:   m_axis_tdata = {28'd0, pred};
+    4'd11:   m_axis_tdata = run_cycles;
+    4'd12:   m_axis_tdata = stream_cycles;
+    default: m_axis_tdata = 32'(signed'(scores[out_idx]));
+  endcase
+end
 ```
 
 - In `SEND`, `TVALID` is held high. Each time the DMA accepts a word (`out_hs`),
@@ -1708,13 +1750,19 @@ assign m_axis_tdata  = (out_idx < 4'd10) ? 32'(signed'(scores[out_idx])) : {28'd
 - Words 0 to 9 are the scores, sign-extended from 20 to 32 bits so Python can read
   them as `int32`. `signed'(...)` marks the value as signed so the resize copies
   the sign bit.
-- Word 10 is the predicted digit, with `TLAST`. The DMA ends the transfer there.
+- Word 10 is the predicted digit.
+- Words 11 and 12 are two cycle counters, so the board can report how long the
+  hardware took. `run_cycles` counts from the core's start to its `done`.
+  `stream_cycles` counts from the first pixel accepted, so it also includes the
+  time the DMA took to deliver the 784 bytes. Both stop when the results are ready.
+- Word 12 comes with `TLAST`. The DMA ends the transfer there.
 - After the last word the block returns to `LOAD`, ready for the next image.
 
 ### Step 12: Back in Python
 
-`recvchannel.wait()` returns once the DMA has received the `TLAST` word. Python
-reads `out_buf[10]` as the digit and `out_buf[:10]` as the integer scores.
+The receive channel goes idle once the DMA has written the `TLAST` word. Python
+reads word 10 as the digit, words 0 to 9 as the integer scores and words 11 and 12
+as the cycle counts (`accel.run_us` and `accel.stream_us` convert them to µs).
 Multiplying the scores by `logit_scale` gives the same logits PyTorch would
 produce.
 
@@ -1732,9 +1780,10 @@ produce.
 | pipeline fill and hand-overs | about 45 | |
 | **total, measured in simulation** | **17,377** | about 174 µs at 100 MHz |
 
-Loading the image (784 cycles) and sending 11 words come on top, but they're
-small. On the board, Python and the DMA setup will take longer than the hardware
-itself.
+Loading the image (784 cycles) and sending 13 words come on top, but they're
+small. On the board, the accelerator measures itself: word 11 of its answer is the
+cycle count from start to done (17,370; the testbench counts the done cycle too),
+and word 12 adds the time the DMA took to deliver the pixels.
 
 Layer 1 is the slowest even though it does the least math: with one input channel
 it can use only 16 multipliers. Part 7 has an idea for fixing that.

@@ -1,14 +1,14 @@
-// Whole network: feature-map RAMs, four conv layers, two pooling units, the
-// FC layer and a sequencer that runs the layers one after another.
+// whole network: feature map rams, four conv layers, two max pools and the fc layer,
+// run one after another
 //
-//   ram0 (28x28 x  8b) -> conv1 ------------------> ram1 (26x26 x 16ch)
-//   ram1               -> conv2 -> maxpool -------> ram2 (12x12 x 16ch)
-//   ram2               -> conv3 ------------------> ram3 (10x10 x 32ch)
-//   ram3               -> conv4 -> maxpool -------> ram4 ( 4x4  x 32ch)
-//   ram4               -> fc    -> scores[10], pred
+//   ram0 (28x28, 8 bit) -> conv1         -> ram1 (26x26 x 16ch)
+//   ram1                -> conv2 -> pool -> ram2 (12x12 x 16ch)
+//   ram2                -> conv3         -> ram3 (10x10 x 32ch)
+//   ram3                -> conv4 -> pool -> ram4 (4x4 x 32ch)
+//   ram4                -> fc            -> scores[10], pred
 //
-// Load the quantized image through img_we/img_waddr/img_wdata, pulse start,
-// wait for done. scores and pred stay valid until the next run finishes.
+// load the quantized image through img_we/img_waddr/img_wdata, pulse start and wait
+// for done. scores and pred hold until the fc layer of the next run
 module cnn_core
   import cnn_pkg::*;
   import cnn_cfg_pkg::*;
@@ -21,7 +21,7 @@ module cnn_core
 ) (
   input  logic       clk,
   input  logic       rst_n,
-  // input image (signed 8-bit, address y*28 + x)
+  // input image (signed 8 bit, address y*28 + x)
   input  logic       img_we,
   input  logic [9:0] img_waddr,
   input  logic [7:0] img_wdata,
@@ -34,7 +34,7 @@ module cnn_core
   output logic [3:0] pred
 );
 
-  // ------------------------------------------------------------ RAMs
+  // feature map rams
   logic [9:0]   r0_raddr;  logic [7:0]   r0_rdata;
   logic         r1_we;     logic [9:0]   r1_waddr, r1_raddr;  logic [63:0]  r1_wdata, r1_rdata;
   logic         r2_we;     logic [7:0]   r2_waddr, r2_raddr;  logic [63:0]  r2_wdata, r2_rdata;
@@ -47,18 +47,25 @@ module cnn_core
   ram_sdp #(.WIDTH(128), .DEPTH(100)) u_ram3 (.clk, .we(r3_we),  .waddr(r3_waddr),  .wdata(r3_wdata),  .raddr(r3_raddr), .rdata(r3_rdata));
   ram_sdp #(.WIDTH(128), .DEPTH(16))  u_ram4 (.clk, .we(r4_we),  .waddr(r4_waddr),  .wdata(r4_wdata),  .raddr(r4_raddr), .rdata(r4_rdata));
 
-  // ------------------------------------------------------------ layers
-  logic start1, start2, start3, start4, start5;
-  logic done1,  done2,  done3,  done4,  done5;
-  logic busy1,  busy2,  busy3,  busy4,  busy5;
+  // sequencing: start launches conv1 (ignored while busy) and each layer's done
+  // starts the next one. fc's done is the done of the whole network
+  logic start1, done1, done2, done3, done4;
 
-  // conv1: 1x28x28 (int8) -> 16x26x26
+  assign start1 = start && !busy;
+
+  always_ff @(posedge clk) begin
+    if (!rst_n)      busy <= 1'b0;
+    else if (start1) busy <= 1'b1;
+    else if (done)   busy <= 1'b0;
+  end
+
+  // conv1: 1x28x28 (int8) to 16x26x26
   logic c1_v; logic [4:0] c1_x, c1_y; logic [63:0] c1_d;
   conv_layer #(
     .IN_W(28), .IN_H(28), .IC(1), .OC(16), .PE(PE_CONV1), .IN_BITS(8), .IN_SIGNED(1'b1),
     .W_FILE({MEM_DIR, "conv1_w.mem"}), .T_FILE({MEM_DIR, "conv1_t.mem"})
   ) u_conv1 (
-    .clk, .rst_n, .start(start1), .busy(busy1), .done(done1),
+    .clk, .rst_n, .start(start1), .busy(), .done(done1),
     .rd_addr(r0_raddr), .rd_data(r0_rdata),
     .out_valid(c1_v), .out_x(c1_x), .out_y(c1_y), .out_data(c1_d)
   );
@@ -66,13 +73,13 @@ module cnn_core
   assign r1_waddr = 10'(c1_y * 26 + c1_x);
   assign r1_wdata = c1_d;
 
-  // conv2: 16x26x26 -> 16x24x24, then 2x2 max pool -> 16x12x12
+  // conv2: 16x26x26 to 16x24x24, then 2x2 max pool to 16x12x12
   logic c2_v; logic [4:0] c2_x, c2_y; logic [63:0] c2_d;
   conv_layer #(
     .IN_W(26), .IN_H(26), .IC(16), .OC(16), .PE(PE_CONV2), .IN_BITS(4), .IN_SIGNED(1'b0),
     .W_FILE({MEM_DIR, "conv2_w.mem"}), .T_FILE({MEM_DIR, "conv2_t.mem"})
   ) u_conv2 (
-    .clk, .rst_n, .start(start2), .busy(busy2), .done(done2),
+    .clk, .rst_n, .start(done1), .busy(), .done(done2),
     .rd_addr(r1_raddr), .rd_data(r1_rdata),
     .out_valid(c2_v), .out_x(c2_x), .out_y(c2_y), .out_data(c2_d)
   );
@@ -81,13 +88,13 @@ module cnn_core
     .wr_en(r2_we), .wr_addr(r2_waddr), .wr_data(r2_wdata)
   );
 
-  // conv3: 16x12x12 -> 32x10x10
+  // conv3: 16x12x12 to 32x10x10
   logic c3_v; logic [3:0] c3_x, c3_y; logic [127:0] c3_d;
   conv_layer #(
     .IN_W(12), .IN_H(12), .IC(16), .OC(32), .PE(PE_CONV3), .IN_BITS(4), .IN_SIGNED(1'b0),
     .W_FILE({MEM_DIR, "conv3_w.mem"}), .T_FILE({MEM_DIR, "conv3_t.mem"})
   ) u_conv3 (
-    .clk, .rst_n, .start(start3), .busy(busy3), .done(done3),
+    .clk, .rst_n, .start(done2), .busy(), .done(done3),
     .rd_addr(r2_raddr), .rd_data(r2_rdata),
     .out_valid(c3_v), .out_x(c3_x), .out_y(c3_y), .out_data(c3_d)
   );
@@ -95,13 +102,13 @@ module cnn_core
   assign r3_waddr = 7'(c3_y * 10 + c3_x);
   assign r3_wdata = c3_d;
 
-  // conv4: 32x10x10 -> 32x8x8, then 2x2 max pool -> 32x4x4
+  // conv4: 32x10x10 to 32x8x8, then 2x2 max pool to 32x4x4
   logic c4_v; logic [2:0] c4_x, c4_y; logic [127:0] c4_d;
   conv_layer #(
     .IN_W(10), .IN_H(10), .IC(32), .OC(32), .PE(PE_CONV4), .IN_BITS(4), .IN_SIGNED(1'b0),
     .W_FILE({MEM_DIR, "conv4_w.mem"}), .T_FILE({MEM_DIR, "conv4_t.mem"})
   ) u_conv4 (
-    .clk, .rst_n, .start(start4), .busy(busy4), .done(done4),
+    .clk, .rst_n, .start(done3), .busy(), .done(done4),
     .rd_addr(r3_raddr), .rd_data(r3_rdata),
     .out_valid(c4_v), .out_x(c4_x), .out_y(c4_y), .out_data(c4_d)
   );
@@ -110,34 +117,11 @@ module cnn_core
     .wr_en(r4_we), .wr_addr(r4_waddr), .wr_data(r4_wdata)
   );
 
-  // fc: 32x4x4 -> 10
+  // fc: 32x4x4 to 10
   fc_layer #(.NPIX(16), .C(32), .NCLS(10), .W_FILE({MEM_DIR, "fc_w.mem"})) u_fc (
-    .clk, .rst_n, .start(start5), .busy(busy5), .done(done5),
+    .clk, .rst_n, .start(done4), .busy(), .done,
     .rd_addr(r4_raddr), .rd_data(r4_rdata),
     .scores, .pred
   );
-
-  // ------------------------------------------------------------ sequencer
-  typedef enum logic [2:0] {IDLE, L1, L2, L3, L4, FC} state_t;
-  state_t state;
-
-  always_ff @(posedge clk) begin
-    {start1, start2, start3, start4, start5, done} <= '0;
-    if (!rst_n) begin
-      state <= IDLE;
-    end else begin
-      case (state)
-        IDLE: if (start) begin state <= L1; start1 <= 1'b1; end
-        L1:   if (done1) begin state <= L2; start2 <= 1'b1; end
-        L2:   if (done2) begin state <= L3; start3 <= 1'b1; end
-        L3:   if (done3) begin state <= L4; start4 <= 1'b1; end
-        L4:   if (done4) begin state <= FC; start5 <= 1'b1; end
-        FC:   if (done5) begin state <= IDLE; done  <= 1'b1; end
-        default: state <= IDLE;
-      endcase
-    end
-  end
-
-  assign busy = (state != IDLE);
 
 endmodule

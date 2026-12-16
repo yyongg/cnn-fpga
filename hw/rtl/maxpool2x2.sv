@@ -1,16 +1,16 @@
-// 2x2 / stride-2 max pooling on a raster-order pixel stream, writing the
-// pooled pixels straight into the next layer's RAM.
+// 2x2 max pool with stride 2 on a raster order pixel stream, writing the pooled
+// pixels straight into the next layer's ram
 //
-// Works on the 4-bit unsigned activation codes (max commutes with the
-// monotonic quantization). Keeps one previous pixel and a half-row buffer:
-//   even row, odd x: rowbuf[x/2] <= max(prev, cur)
-//   odd  row, odd x: write max(rowbuf[x/2], prev, cur) to (y/2)*OUT_W + x/2
-// Input pixels must be at least 2 cycles apart (conv_layer gives >= 9).
+// works on the 4 bit activation codes directly, since max commutes with the
+// quantization. keeps the previous pixel and a half row buffer:
+//   even row, odd x: rowbuf[x/2] = max(prev, cur)
+//   odd row, odd x:  write max(rowbuf[x/2], prev, cur) to (y/2)*out_w + x/2
+// input pixels must be at least 2 cycles apart (conv_layer gives 9 or more)
 module maxpool2x2
   import cnn_pkg::*;
 #(
-  parameter int IN_W = 24,   // input width (even)
-  parameter int IN_H = 24,   // input height (even)
+  parameter int IN_W = 24,   // input width, even
+  parameter int IN_H = 24,   // input height, even
   parameter int C    = 16    // channels packed per pixel
 ) (
   input  logic                                 clk,
@@ -27,6 +27,7 @@ module maxpool2x2
   localparam int OUT_W = IN_W / 2;
   localparam int OAW   = $clog2(IN_W*IN_H/4);
 
+  // channel by channel max of two packed pixels
   function automatic logic [C*ACT_W-1:0] lane_max(input logic [C*ACT_W-1:0] a,
                                                   input logic [C*ACT_W-1:0] b);
     logic [C*ACT_W-1:0] r;

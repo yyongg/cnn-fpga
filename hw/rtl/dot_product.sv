@@ -1,15 +1,11 @@
-// Pipelined SIMD dot product: sum over i of act[i] * wgt[i].
+// pipelined simd dot product: sum of act[i] * wgt[i]
 //
-// act lanes are IN_BITS wide and either unsigned (4-bit ReLU outputs) or
-// signed (the 8-bit input image). wgt lanes are signed 4-bit. Lane i sits at
-// bits [i*W +: W] of each packed vector.
+// act lanes are in_bits wide: unsigned (4 bit activations) or signed (8 bit image).
+// wgt lanes are signed 4 bit. lane i is at bits [i*w +: w]
 //
-// Latency is cnn_pkg::DOT_LAT (3) cycles:
-//   1. registered products
-//   2. explicit binary adder tree, registered halfway down (level MID)
-//   3. registered output
-// Each tree level is only one bit wider than the one below, which keeps the
-// carry chains short.
+// latency DOT_LAT (3): registered products, a register halfway down the adder tree
+// (level MID) and a registered output. each tree level grows by one bit only, to
+// keep carry chains short
 module dot_product
   import cnn_pkg::*;
 #(
@@ -23,29 +19,23 @@ module dot_product
   output acc_t                    sum
 );
 
-  localparam int PW     = IN_BITS + WGT_W + 1;            // signed product width
+  localparam int PW     = IN_BITS + WGT_W + 1;              // signed product width
   localparam int LEVELS = (SIMD > 1) ? $clog2(SIMD) : 0;
-  localparam int NPAD   = 1 << LEVELS;                     // SIMD rounded up to 2^k
-  localparam int MID    = LEVELS / 2;                      // registered tree level
+  localparam int NPAD   = 1 << LEVELS;                       // simd rounded up to a power of 2
+  localparam int MID    = LEVELS / 2;                        // tree level with a register
 
-  // ---------------------------------------------------------- products
+  // products. act gets one extra bit: a copy of its sign if signed, else zero
   logic signed [PW-1:0] prod [SIMD];
 
   for (genvar i = 0; i < SIMD; i++) begin : g_mul
-    logic signed [IN_BITS:0] a;
-    logic signed [WGT_W-1:0] w;
-    logic                    a_msb;
-
-    // Sign-extend signed inputs, zero-extend unsigned ones.
-    assign a_msb = IN_SIGNED ? act[i*IN_BITS + IN_BITS-1] : 1'b0;
-    assign a     = {a_msb, act[i*IN_BITS +: IN_BITS]};
-    assign w     = wgt[i*WGT_W +: WGT_W];
+    wire [IN_BITS-1:0]      x = act[i*IN_BITS +: IN_BITS];
+    wire signed [IN_BITS:0] a = {IN_SIGNED && x[IN_BITS-1], x};
+    wire signed [WGT_W-1:0] w = wgt[i*WGT_W +: WGT_W];
 
     always_ff @(posedge clk) prod[i] <= a * w;
   end
 
-  // ---------------------------------------------------------- adder tree
-  // g_lvl[l].node holds NPAD >> l partial sums of PW + l bits.
+  // adder tree. g_lvl[l].node holds npad >> l partial sums of pw + l bits
   for (genvar l = 0; l <= LEVELS; l++) begin : g_lvl
     logic signed [PW+l-1:0] node [NPAD >> l];
     logic signed [PW+l-1:0] comb [NPAD >> l];

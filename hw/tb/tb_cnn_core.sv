@@ -1,5 +1,5 @@
-// Runs cnn_core on the exported test vectors and checks every layer's RAM
-// contents and the final scores/prediction against the Python integer model.
+// runs cnn_core on the exported test vectors and checks every layer's ram, the
+// scores and the prediction against the python integer model
 `timescale 1ns / 1ps
 
 module tb_cnn_core;
@@ -10,7 +10,7 @@ module tb_cnn_core;
 
   logic clk = 1'b0;
   logic rst_n = 1'b0;
-  always #5 clk = ~clk;   // 100 MHz
+  always #5 clk = ~clk;   // 100 mhz
 
   logic       img_we = 1'b0;
   logic [9:0] img_waddr;
@@ -34,7 +34,7 @@ module tb_cnn_core;
 
   int errors = 0;
 
-  // Compare a DUT RAM with expected words; print the first few mismatches.
+  // compare a dut ram with the expected words and print the first few mismatches
   `define CHECK_RAM(NAME, RAM, EXP, N) \
     begin \
       automatic int bad = 0; \

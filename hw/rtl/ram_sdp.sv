@@ -1,6 +1,6 @@
-// Simple dual-port RAM: one write port, one read port, one clock.
-// Read data appears one cycle after the address (registered read), which
-// lets Vivado map it to block RAM.
+// simple dual port ram: one write port, one read port, one clock
+// the read is registered (data comes one cycle after the address) so vivado
+// can map it to block ram
 module ram_sdp #(
   parameter int WIDTH = 64,
   parameter int DEPTH = 676

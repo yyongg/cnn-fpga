@@ -1,7 +1,5 @@
-// Plain-Verilog top for Vivado IP Integrator ("Add Module" / module
-// reference), which does not accept a SystemVerilog file as the top.
-// The port names let Vivado infer the s_axis / m_axis interfaces and the
-// clock and reset.
+// plain verilog top for vivado ip integrator, which won't take systemverilog as
+// the top. the port names let vivado infer the axis interfaces, clock and reset
 module cnn_accel (
   (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 aclk CLK" *)
   (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axis:m_axis, ASSOCIATED_RESET aresetn" *)
@@ -21,8 +19,7 @@ module cnn_accel (
   output wire        m_axis_tlast
 );
 
-  // The .mem files must be added to the Vivado project so that $readmemh
-  // finds them by file name (MEM_DIR left empty).
+  // MEM_DIR is empty: the .mem files are project sources, found by file name
   cnn_axis_top u_top (
     .aclk          (aclk),
     .aresetn       (aresetn),
