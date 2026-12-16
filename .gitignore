@@ -16,6 +16,7 @@ cnn-trainer/train_data/
 
 # Personal Documentation
 docs/
+tutorial_videos/
 
 # Generated outputs
 training_loss_curve.png
@@ -49,6 +50,3 @@ NA/
 .DS_Store
 Thumbs.db
 desktop.ini
-
-# videos
-tutorial_videos/

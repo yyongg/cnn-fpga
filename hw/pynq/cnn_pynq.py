@@ -237,6 +237,27 @@ def time_pictures(paths, predict, platform, warmup=10, accel_us=None):
     return rows
 
 
+def plot_pictures(rows, title=None, n=24):
+    """Grid of the first n timed pictures: the predicted digit and the infer time.
+
+    Green titles are right, red ones wrong. Used by the notebook on the board
+    and by benchmark.py on the PC, so the two figures can be put side by side.
+    Returns the matplotlib figure.
+    """
+    import matplotlib.pyplot as plt
+    fig, axes = plt.subplots(3, 8, figsize=(13, 5.5))
+    for ax in axes.flat:
+        ax.axis("off")
+    for ax, r in zip(axes.flat, rows[:n]):
+        ax.imshow(r["image"], cmap="gray")
+        ok = r["label"] is None or r["pred"] == r["label"]
+        ax.set_title(f"{r['pred']}  ({r['infer_us']:.0f} us)", color="green" if ok else "red", fontsize=10)
+    if title:
+        fig.suptitle(title)
+    fig.tight_layout()
+    return fig
+
+
 def run_test_set(accel):
     """Hardware check: the saved MNIST test images must give the PC integer model's answers.
 
