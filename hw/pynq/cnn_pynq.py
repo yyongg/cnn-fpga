@@ -1,18 +1,10 @@
 """Run the CNN accelerator overlay on a PYNQ-Z2.
 
-Copy this folder to the board (cnn_accel.bit, cnn_accel.hwh, model_params.json,
-test_images.npz, this script and cnn_demo.ipynb), and cnn-trainer/test_data to
-test_data/ next to it. Then on the board:
-
-    sudo python3 cnn_pynq.py                        # hardware check: accuracy on test_images.npz
+    sudo python3 cnn_pynq.py                        # hardware check on test_images.npz
     sudo python3 cnn_pynq.py test_data              # classify and time every picture in a folder
     sudo python3 cnn_pynq.py test_data/0000_7.png   # or single pictures
 
-Pictures are 28x28 MNIST images (light digit on dark background) and go to the
-accelerator exactly as they are. Or open cnn_demo.ipynb in Jupyter.
-
-cnn-trainer/src/benchmark.py times the PyTorch model on a computer with the
-same time_pictures() function, so the two tables can be compared directly.
+time_pictures() and plot_pictures() are also used by cnn-trainer/src/benchmark.py on the PC.
 """
 
 import json
@@ -24,28 +16,23 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 PICTURE_TYPES = {".png", ".bmp", ".gif", ".jpg", ".jpeg"}
+NPIX = 784  # int8 pixels in
+NOUT = 13   # int32 words out: scores[0..9], digit, run cycles, stream cycles
 
-NPIX = 784   # int8 pixels in
-NOUT = 13    # int32 words out: scores[0..9], digit, run cycles, stream cycles
-
-# AXI DMA registers (simple mode), as indexes of 32-bit words
+# AXI DMA registers (simple mode), as 32-bit word indexes
 MM2S_DMACR, MM2S_DMASR, MM2S_SA, MM2S_LENGTH = 0x00 // 4, 0x04 // 4, 0x18 // 4, 0x28 // 4
 S2MM_DMACR, S2MM_DMASR, S2MM_DA, S2MM_LENGTH = 0x30 // 4, 0x34 // 4, 0x48 // 4, 0x58 // 4
 DMACR_RUN, DMACR_RESET = 0x1, 0x4
-DMASR_IDLE, DMASR_ERRORS = 0x2, 0x70   # internal, slave and decode errors
-POLL_LIMIT = 1_000_000                 # about 2 s
+DMASR_IDLE, DMASR_ERRORS = 0x2, 0x70
+POLL_LIMIT = 1_000_000  # about 2 s
 
 
 class CnnAccel:
-    """Driver for the overlay: AXI DMA in (784 int8 pixels), out (scores, digit, cycles).
-
-    predict() writes the DMA registers itself. predict_pynq() does the same through
-    PYNQ's DMA driver, which is simpler to read but about 7x slower on the
-    board's ARM CPU; it is kept so the two can be compared.
-    """
+    """predict() drives the DMA registers directly; predict_pynq() uses PYNQ's
+    DMA driver (about 7x slower) for comparison."""
 
     def __init__(self, bitfile=HERE / "cnn_accel.bit", params=HERE / "model_params.json"):
-        from pynq import Overlay, allocate   # only on the board, so the timing code also runs on a PC
+        from pynq import Overlay, allocate
         self.overlay = Overlay(str(bitfile))
         self.dma = self.overlay.dma
         try:
@@ -54,32 +41,26 @@ class CnnAccel:
         except Exception:
             self.clock_mhz = 100.0
         p = json.loads(Path(params).read_text())
-        # uint8 pixel -> int8 network input, computed with the same float math as training
-        self.lut = np.array(p["input_lut"], dtype=np.int8)
-        self.table = self.lut.view(np.uint8).tobytes()   # the same as a bytes.translate table
+        self.lut = np.array(p["input_lut"], dtype=np.int8)  # uint8 pixel -> int8 input
+        self.table = self.lut.view(np.uint8).tobytes()
         self.logit_scale = p["logit_scale"]
 
-        # Uncached buffers: the CPU and the DMA see the same bytes without a cache
-        # flush or invalidate (each of those costs about 145 us here).
+        # Uncached buffers avoid a ~145 us cache flush/invalidate per transfer;
+        # memoryviews are much faster than numpy for element access.
         self._allocate = allocate
         self.in_buf = allocate(shape=(NPIX,), dtype=np.int8, cacheable=False)
         self.out_buf = allocate(shape=(NOUT,), dtype=np.int32, cacheable=False)
-        self._in_addr = self.in_buf.physical_address
-        self._out_addr = self.out_buf.physical_address
-        # Plain memoryviews: element access is several times faster than numpy's.
+        self._in_addr, self._out_addr = self.in_buf.physical_address, self.out_buf.physical_address
         self._in = memoryview(self.in_buf).cast("B")
         self._out = memoryview(self.out_buf).cast("B").cast("i")
         self._regs = memoryview(self.dma.mmio.array).cast("B").cast("I")
         self._pynq_bufs = None
+        self.run_cycles = self.stream_cycles = 0
         self.reset()
 
-        self.run_cycles = 0      # last image: network start to done
-        self.stream_cycles = 0   # last image: first pixel in to results ready
-
     def reset(self):
-        """Reset the DMA and start both channels."""
         regs = self._regs
-        regs[MM2S_DMACR] = DMACR_RESET   # resets both channels
+        regs[MM2S_DMACR] = DMACR_RESET  # resets both channels
         for _ in range(POLL_LIMIT):
             if not regs[MM2S_DMACR] & DMACR_RESET:
                 break
@@ -88,20 +69,15 @@ class CnnAccel:
         self._direct = True
 
     def predict(self, image_u8):
-        """Classify a 28x28 uint8 MNIST image (light digit on dark background).
-
-        Returns (digit, integer scores); scores * logit_scale are the float logits.
-        The accelerator's own time for this image is left in run_cycles and
-        stream_cycles (see run_us and stream_us).
-        """
-        if not self._direct:      # predict_pynq() ran in between
+        """Classify a 28x28 uint8 image; returns (digit, integer scores)."""
+        if not self._direct:
             self.reset()
         self._in[:] = np.asarray(image_u8, dtype=np.uint8).tobytes().translate(self.table)
         regs = self._regs
         regs[S2MM_DA] = self._out_addr
-        regs[S2MM_LENGTH] = NOUT * 4      # receive first, so no result word is missed
+        regs[S2MM_LENGTH] = NOUT * 4  # arm receive before sending
         regs[MM2S_SA] = self._in_addr
-        regs[MM2S_LENGTH] = NPIX          # this starts the transfer
+        regs[MM2S_LENGTH] = NPIX
         for _ in range(POLL_LIMIT):
             status = regs[S2MM_DMASR]
             if status & (DMASR_IDLE | DMASR_ERRORS):
@@ -117,7 +93,6 @@ class CnnAccel:
         return out[10], out[:10]
 
     def predict_pynq(self, image_u8):
-        """predict() through PYNQ's DMA driver and cached buffers (slow, for comparison)."""
         if self._pynq_bufs is None:
             self._pynq_bufs = (self._allocate(shape=(NPIX,), dtype=np.int8),
                                self._allocate(shape=(NOUT,), dtype=np.int32))
@@ -135,25 +110,21 @@ class CnnAccel:
 
     @property
     def run_us(self):
-        """The network's time for the last image in microseconds (hardware counter)."""
+        """Network time for the last image."""
         return self.run_cycles / self.clock_mhz
 
     @property
     def stream_us(self):
-        """run_us plus the time the DMA took to deliver the pixels."""
+        """Network time plus streaming the pixels in."""
         return self.stream_cycles / self.clock_mhz
 
     def probabilities(self, scores):
-        """Softmax of the float logits: the network's confidence for each digit."""
         z = np.asarray(scores, dtype=np.float64) * self.logit_scale
         e = np.exp(z - z.max())
         return e / e.sum()
 
 
-# pictures
-
 def find_pictures(args):
-    """Expand folders into the pictures they hold, sorted by name."""
     paths = []
     for arg in map(Path, args):
         if arg.is_dir():
@@ -164,7 +135,6 @@ def find_pictures(args):
 
 
 def load_picture(source):
-    """Read a 28x28 picture (path or file object) as a uint8 array, unchanged."""
     from PIL import Image
     with Image.open(source) as img:
         a = np.array(img.convert("L"))
@@ -174,25 +144,16 @@ def load_picture(source):
 
 
 def label_of(path):
-    """The true digit from a file name like 0042_7.png, or None."""
+    """True digit from a name like 0042_7.png, else None."""
     tail = Path(path).stem.rsplit("_", 1)[-1]
     return int(tail) if len(tail) == 1 and tail.isdigit() else None
 
 
-# timing
-
 def time_pictures(paths, predict, platform, warmup=10, accel_us=None):
-    """Classify each picture with predict(image_u8) -> digit and time every step.
+    """Classify each picture with predict(image_u8) -> digit, timing load and infer.
 
-      load   file -> 28x28 uint8 array (PIL, identical on every platform)
-      infer  array -> digit: everything predict() does
-      total  load + infer: from the picture on disk to the recognised digit
-      accel  only if accel_us is given: accel_us() after each predict(), the
-             accelerator's own time from its cycle counter (part of infer)
-
-    The first calls of any platform are slow (caches, lazy set-up), so
-    `warmup` untimed runs come first. Prints one row per picture and a
-    summary; returns the rows as dicts.
+    accel_us(), if given, is called after each predict() for the accelerator's own time.
+    Prints a table and summary; returns one dict per picture.
     """
     paths = list(paths)
     if not paths:
@@ -228,8 +189,7 @@ def time_pictures(paths, predict, platform, warmup=10, accel_us=None):
     for key in keys:
         v = np.array([r[key] for r in rows])
         print(f"{key:<10}{v.mean():>10.0f}{np.median(v):>10.0f}{v.min():>10.0f}{v.max():>10.0f}")
-    total = np.array([r["total_us"] for r in rows])
-    print(f"throughput {1e6 / total.mean():.0f} pictures/s (one at a time)")
+    print(f"throughput {1e6 / np.mean([r['total_us'] for r in rows]):.0f} pictures/s (one at a time)")
     labelled = [r for r in rows if r["label"] is not None]
     if labelled:
         right = sum(r["pred"] == r["label"] for r in labelled)
@@ -238,12 +198,7 @@ def time_pictures(paths, predict, platform, warmup=10, accel_us=None):
 
 
 def plot_pictures(rows, title=None, n=24):
-    """Grid of the first n timed pictures: the predicted digit and the infer time.
-
-    Green titles are right, red ones wrong. Used by the notebook on the board
-    and by benchmark.py on the PC, so the two figures can be put side by side.
-    Returns the matplotlib figure.
-    """
+    """Grid of the first n pictures with prediction and infer time (red = wrong)."""
     import matplotlib.pyplot as plt
     fig, axes = plt.subplots(3, 8, figsize=(13, 5.5))
     for ax in axes.flat:
@@ -259,14 +214,10 @@ def plot_pictures(rows, title=None, n=24):
 
 
 def run_test_set(accel):
-    """Hardware check: the saved MNIST test images must give the PC integer model's answers.
-
-    Runs them through both drivers and reports where the time per image goes.
-    """
+    """Check the board matches the PC integer model on test_images.npz, with both drivers."""
     data = np.load(HERE / "test_images.npz")
     images, labels, expected = data["images"], data["labels"], data["expected_pred"]
     n = len(images)
-
     times = {}
     for name, predict in (("PYNQ DMA driver", accel.predict_pynq), ("direct registers", accel.predict)):
         preds = np.empty(n, dtype=np.int64)

@@ -1,44 +1,30 @@
-"""Predict the digit in an image with the trained CNN.
+"""Predict the digit in a 28x28 MNIST picture.
 
 Usage: python src/evaluate.py <image_path>
 """
 
-import os
 import sys
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import torch
+from PIL import Image
+from torchvision.transforms import ToTensor
 
-from model import QuantMNIST
-from utils import get_device, load_model, preprocess_image
-
-
-def predict_image(image_path, model_path="model_state.pt", device=None):
-    """Predict the digit in image_path, save and show the image with its label, and return the label."""
-    device = device or get_device()
-    model = load_model(QuantMNIST(), model_path, device)
-    model.eval()
-
-    img_tensor = preprocess_image(image_path, device)
-    with torch.no_grad():
-        predicted_label = model(img_tensor).argmax().item()
-
-    plt.imshow(img_tensor.squeeze().cpu(), cmap="gray")
-    plt.title(f"Predicted Label: {predicted_label}")
-    plt.axis("off")
-    plt.savefig(f"{os.path.splitext(image_path)[0]}_prediction.png")
-    plt.show()
-
-    print(f"Predicted Label: {predicted_label}")
-    return predicted_label
-
+from utils import get_device, load_model
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        sys.exit("Usage: python src/evaluate.py <image_path>")
-
-    image_path = sys.argv[1]
-    if not os.path.exists(image_path):
-        sys.exit(f"Error: File '{image_path}' not found.")
-
-    predict_image(image_path)
+        sys.exit(__doc__)
+    path = Path(sys.argv[1])
+    device = get_device()
+    with Image.open(path) as img:
+        x = ToTensor()(img.convert("L")).unsqueeze(0)
+    with torch.no_grad():
+        label = load_model(device=device)(x.to(device)).argmax().item()
+    print(f"Predicted Label: {label}")
+    plt.imshow(x.squeeze(), cmap="gray")
+    plt.title(f"Predicted Label: {label}")
+    plt.axis("off")
+    plt.savefig(path.with_name(f"{path.stem}_prediction.png"))
+    plt.show()

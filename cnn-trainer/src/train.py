@@ -1,4 +1,4 @@
-"""Train the CNN on MNIST, save its weights and plot the loss curve.
+"""Train the CNN on MNIST and save its weights.
 
 Usage: python src/train.py [epochs]
 """
@@ -6,55 +6,44 @@ Usage: python src/train.py [epochs]
 import sys
 
 import matplotlib.pyplot as plt
-from torch.nn import CrossEntropyLoss
-from torch.optim import Adam
+import torch
+from torch.utils.data import DataLoader
+from torchvision import datasets
+from torchvision.transforms import ToTensor
 
-from data_loader import get_data_loader
 from model import QuantMNIST
-from utils import get_device, save_model
+from utils import get_device
 
 
-def train_model(epochs=10, lr=1e-3, device=None, model_path="model_state.pt"):
-    """Train a QuantMNIST model, save it to model_path and return per-epoch losses."""
-    device = device or get_device()
-    model = QuantMNIST().to(device)
-    model.train()
-    optimizer = Adam(model.parameters(), lr=lr)
-    loss_fn = CrossEntropyLoss()
-    data_loader = get_data_loader()
-    loss_history = []
-
+def train(epochs=10, lr=1e-3, path="model_state.pt"):
+    device = get_device()
+    print(f"Using device: {device}")
+    data = DataLoader(datasets.MNIST("data", train=True, download=True, transform=ToTensor()),
+                      batch_size=32, shuffle=True)
+    model = QuantMNIST().to(device).train()
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+    losses = []
     for epoch in range(1, epochs + 1):
-        total_loss = 0.0
-        for images, labels in data_loader:
-            images, labels = images.to(device), labels.to(device)
-            loss = loss_fn(model(images), labels)
-
+        total = 0.0
+        for images, labels in data:
+            loss = torch.nn.functional.cross_entropy(model(images.to(device)), labels.to(device))
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
-            total_loss += loss.item()
+            total += loss.item()
+        losses.append(total / len(data))
+        print(f"Epoch {epoch}/{epochs}, Loss: {losses[-1]:.4f}")
+    torch.save(model.state_dict(), path)
+    print(f"Model saved to {path}")
+    return losses
 
-        loss_history.append(total_loss / len(data_loader))
-        print(f"Epoch {epoch}/{epochs}, Loss: {loss_history[-1]:.4f}")
 
-    save_model(model, model_path)
-    return loss_history
-
-
-def plot_loss(loss_history, out_path="training_loss_curve.png"):
-    """Plot per-epoch loss, save it to out_path and show it."""
-    plt.plot(range(1, len(loss_history) + 1), loss_history, marker="o")
+if __name__ == "__main__":
+    losses = train(int(sys.argv[1]) if len(sys.argv) > 1 else 10)
+    plt.plot(range(1, len(losses) + 1), losses, marker="o")
     plt.title("Training Loss")
     plt.xlabel("Epoch")
     plt.ylabel("Loss")
     plt.grid()
-    plt.savefig(out_path)
+    plt.savefig("training_loss_curve.png")
     plt.show()
-
-
-if __name__ == "__main__":
-    epochs = int(sys.argv[1]) if len(sys.argv) > 1 else 10
-    device = get_device()
-    print(f"Using device: {device}")
-    plot_loss(train_model(epochs=epochs, device=device))
