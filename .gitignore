@@ -12,7 +12,6 @@ env/
 
 # Datasets (MNIST is downloaded automatically)
 cnn-trainer/data/
-cnn-trainer/train_data/
 
 # Personal Documentation
 docs/
@@ -21,10 +20,6 @@ tutorial_videos/
 # Generated outputs
 training_loss_curve.png
 *_prediction.png
-
-# Model weights: uncomment to stop tracking checkpoints
-# *.pt
-# *.pth
 
 # Vivado / xsim outputs
 hw/sim/xsim.dir/

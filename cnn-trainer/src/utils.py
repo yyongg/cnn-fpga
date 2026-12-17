@@ -1,7 +1,4 @@
-"""Shared helpers: device selection, checkpoints, preprocessing, metrics and files."""
-
-import os
-import time
+"""Shared helpers: device selection, checkpoints and image loading."""
 
 import torch
 from PIL import Image
@@ -35,39 +32,3 @@ def preprocess_image(image_path, device):
     with Image.open(image_path) as img:
         img = img.convert("L")
     return ToTensor()(img).unsqueeze(0).to(device)
-
-
-def calculate_accuracy(y_pred, y_true):
-    """Return the fraction of logits in y_pred whose argmax matches y_true."""
-    return (y_pred.argmax(dim=1) == y_true).float().mean().item()
-
-
-def print_training_progress(epoch, loss, accuracy):
-    """Print one line of epoch, loss and accuracy."""
-    print(f"Epoch: {epoch} | Loss: {loss:.4f} | Accuracy: {accuracy:.2%}")
-
-
-class Timer:
-    """Context manager that prints the wall-clock time spent in its block."""
-
-    def __enter__(self):
-        self.start = time.perf_counter()
-        return self
-
-    def __exit__(self, *args):
-        self.elapsed = time.perf_counter() - self.start
-        print(f"Time elapsed: {self.elapsed:.2f} seconds")
-
-
-def create_directory(directory_path):
-    """Create directory_path (and parents) if it does not already exist."""
-    os.makedirs(directory_path, exist_ok=True)
-
-
-def list_images_in_directory(directory_path, extensions=(".png", ".jpg", ".jpeg")):
-    """Return paths of files in directory_path with one of the given extensions."""
-    return [
-        os.path.join(directory_path, f)
-        for f in os.listdir(directory_path)
-        if f.lower().endswith(extensions)
-    ]

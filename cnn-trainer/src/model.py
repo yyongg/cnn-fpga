@@ -1,4 +1,4 @@
-"""Quantized CNN model definition (Brevitas), laid out for FINN deployment."""
+"""Quantized CNN model definition (Brevitas)."""
 
 import brevitas.nn as qnn
 from torch import nn
@@ -8,7 +8,8 @@ class QuantMNIST(nn.Module):
     """Quantized four-conv CNN for 28x28 grayscale MNIST digits (10 classes).
 
     Follows FINN's CNV pattern: bias-free quantized convs with BatchNorm and
-    quantized ReLU, which FINN folds into integer thresholds. Weights and
+    quantized ReLU, which export_hw.py folds into integer thresholds for the
+    hardware accelerator. Weights and
     activations use w_bits / a_bits; the input is quantized to 8 bits.
     """
 
